@@ -5,6 +5,7 @@ import { normalizePhone } from '../modules/customers/customer.service';
 import { syncCategoriesFromProducts } from '../modules/products/category.service';
 import { Image } from '../modules/images/image.model';
 import { Product } from '../modules/products/product.model';
+import { Plan } from '../modules/subscriptions/subscription.model';
 import { Store } from '../modules/stores/store.model';
 
 /** Safe to run any number of times. Fills in data needed by the duplicate checks and categories. */
@@ -19,6 +20,10 @@ import { Store } from '../modules/stores/store.model';
   console.log(`Customers updated: ${fixed}`);
   for (const s of await Store.find().select('_id')) await syncCategoriesFromProducts(String(s._id));
   console.log('Categories created from existing products');
+
+  // The new Suppliers module is part of the Standard plans (change this line if you want it elsewhere)
+  const planRes = await Plan.updateMany({ code: { $in: ['standard', 'standard-yearly'] } }, { $addToSet: { modules: 'suppliers' } });
+  console.log(`Standard plans updated with Suppliers: ${planRes.modifiedCount}`);
 
   // Remove photos that were uploaded but never saved onto a product/customer (older than 24h)
   const used = [...(await Product.distinct('imageToken', { imageToken: { $type: 'string' } })), ...(await Customer.distinct('imageToken', { imageToken: { $type: 'string' } }))];

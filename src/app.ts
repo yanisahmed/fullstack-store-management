@@ -14,6 +14,7 @@ import { productRoutes } from './modules/products/product.routes';
 import { saleRoutes } from './modules/sales/sale.routes';
 import { storeRoutes } from './modules/stores/store.routes';
 import { subscriptionRoutes } from './modules/subscriptions/subscription.routes';
+import { supplierRoutes } from './modules/suppliers/supplier.routes';
 import { userRoutes } from './modules/users/user.routes';
 
 export const app = express();
@@ -43,6 +44,7 @@ v1.use('/categories', categoryRoutes);
 v1.use('/images', imageRoutes);
 v1.use('/customers', customerRoutes);
 v1.use('/sales', saleRoutes);
+v1.use('/suppliers', supplierRoutes);
 v1.use('/notifications', notificationRoutes);
 app.use('/api/v1', v1);
 

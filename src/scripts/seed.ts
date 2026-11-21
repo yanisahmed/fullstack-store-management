@@ -18,8 +18,8 @@ import { createSuperuser } from '../modules/users/user.service';
 
   const plans = [
     { code: 'basic', name: 'Basic', priceBDT: 499, durationDays: 30, modules: ['products', 'sales'] },
-    { code: 'standard', name: 'Standard', priceBDT: 999, durationDays: 30, modules: ['products', 'sales', 'customers', 'notifications'] },
-    { code: 'standard-yearly', name: 'Standard (Yearly)', priceBDT: 9990, durationDays: 365, modules: ['products', 'sales', 'customers', 'notifications'] },
+    { code: 'standard', name: 'Standard', priceBDT: 999, durationDays: 30, modules: ['products', 'sales', 'customers', 'suppliers', 'notifications'] },
+    { code: 'standard-yearly', name: 'Standard (Yearly)', priceBDT: 9990, durationDays: 365, modules: ['products', 'sales', 'customers', 'suppliers', 'notifications'] },
   ];
   for (const p of plans) await Plan.updateOne({ code: p.code }, { $setOnInsert: p }, { upsert: true });
   console.log('Plans ready');

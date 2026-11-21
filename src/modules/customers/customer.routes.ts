@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { dateRange } from '../../common/dateRange';
+import { round2 } from '../../common/units';
 import { authenticate, authorize, getStoreId, requireModule } from '../../middleware/auth';
 import { validate } from '../../middleware/validate';
 import { AppError, asyncHandler } from '../../utils/errors';
@@ -31,11 +32,19 @@ customerRoutes.get('/check', asyncHandler(async (req, res) => {
   res.json({ phone: dup ? { id: String(dup._id), name: dup.name, phone: dup.phone, dueBalance: dup.dueBalance } : null });
 }));
 
-customerRoutes.post('/', canWrite, validate(base), asyncHandler(async (req, res) => {
+// `openingDue` = money the customer already owes from before. It becomes the first ledger entry and
+// is added to everything they owe in the future.
+const createSchema = base.extend({ openingDue: z.number().min(0).max(1_000_000_000).optional() });
+
+customerRoutes.post('/', canWrite, validate(createSchema), asyncHandler(async (req, res) => {
   const storeId = getStoreId(req);
-  await assertPhoneFree(storeId, req.body.phone);
-  const imageToken = await resolveImage(storeId, 'customer', req.body.imageToken, undefined);
-  res.status(201).json(await Customer.create({ ...req.body, storeId, phoneNormalized: normalizePhone(req.body.phone), imageToken: imageToken ?? undefined }));
+  const { openingDue, ...data } = req.body;
+  await assertPhoneFree(storeId, data.phone);
+  const imageToken = await resolveImage(storeId, 'customer', data.imageToken, undefined);
+  let customer = await Customer.create({ ...data, storeId, phoneNormalized: normalizePhone(data.phone), imageToken: imageToken ?? undefined });
+  const due = round2(openingDue ?? 0);
+  if (due > 0) customer = await postLedger({ storeId, customerId: customer._id, type: 'opening', amount: due, dueDelta: due, note: 'Opening due', userId: req.user!.id });
+  res.status(201).json(customer);
 }));
 
 customerRoutes.get('/:id', asyncHandler(async (req, res) => {
@@ -71,7 +80,7 @@ customerRoutes.get('/:id/ledger', asyncHandler(async (req, res) => {
   const range = dateRange(req.query);
   if (range) filter.createdAt = range;
   const type = req.query.type as string | undefined;
-  if (type && ['sale', 'payment', 'adjustment'].includes(type)) filter.type = type;
+  if (type && ['sale', 'payment', 'adjustment', 'opening'].includes(type)) filter.type = type;
   const entries = await LedgerEntry.find(filter).sort('-createdAt').limit(500);
   const sum = (t: string) => entries.filter((e) => e.type === t).reduce((s, e) => s + e.amount, 0);
   res.json({ entries, totals: { purchased: sum('sale'), paid: sum('payment') } });

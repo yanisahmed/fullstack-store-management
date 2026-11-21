@@ -23,7 +23,7 @@ const ledgerSchema = new Schema(
   {
     storeId: { type: Types.ObjectId, required: true, index: true },
     customerId: { type: Types.ObjectId, ref: 'Customer', required: true, index: true },
-    type: { type: String, enum: ['sale', 'payment', 'adjustment'], required: true },
+    type: { type: String, enum: ['sale', 'payment', 'adjustment', 'opening'], required: true },
     amount: { type: Number, required: true }, // sale: +total, payment: +paid, adjustment: signed
     balanceAfter: Number,
     saleId: Types.ObjectId,

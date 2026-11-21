@@ -28,6 +28,7 @@ export async function createSale(storeId: string, userId: string, input: SaleInp
     const p = byId.get(i.productId);
     if (!p) throw new AppError(404, `Product ${i.productId} not found`);
     const quantity = round3(i.quantity);
+    if (quantity <= 0) throw new AppError(400, 'Quantity is too small', 'QTY_TOO_SMALL');
     checkQty(p.unit, quantity, `Quantity for ${p.name}`);
     return { productId: p._id, name: p.name, sku: p.sku, unit: p.unit, quantity, unitPrice: i.unitPrice ?? p.salePrice, costPrice: p.costPrice };
   });
