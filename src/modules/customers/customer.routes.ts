@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Request, Router } from 'express';
 import { z } from 'zod';
 import { dateRange } from '../../common/dateRange';
 import { round2 } from '../../common/units';
@@ -7,8 +7,10 @@ import { validate } from '../../middleware/validate';
 import { AppError, asyncHandler } from '../../utils/errors';
 import { resolveImage } from '../images/image.service';
 import { notify } from '../notifications/notification.service';
+import { Sale } from '../sales/sale.model';
 import { Store } from '../stores/store.model';
 import { Customer, LedgerEntry } from './customer.model';
+import { buildStatementPdf, StatementSale } from './statement.service';
 import { assertPhoneFree, customerSummary, findCustomerByPhone, normalizePhone, postLedger, toWhatsAppNumber } from './customer.service';
 
 const base = z.object({ name: z.string().trim().min(1), phone: z.string().trim().optional(), address: z.string().optional(), note: z.string().optional(), imageToken: z.string().max(64).nullable().optional() });
@@ -16,6 +18,8 @@ const base = z.object({ name: z.string().trim().min(1), phone: z.string().trim()
 export const customerRoutes = Router();
 customerRoutes.use(authenticate, requireModule('customers'));
 const canWrite = authorize('superuser', 'admin', 'manager', 'cashier');
+const canManage = authorize('superuser', 'admin', 'manager'); // changes what a customer owes without a sale
+const isManager = (req: Request) => req.user!.roles.some((r) => ['superuser', 'admin', 'manager'].includes(r));
 
 customerRoutes.get('/', asyncHandler(async (req, res) => {
   const { q, hasDue } = req.query as Record<string, string>;
@@ -39,6 +43,7 @@ const createSchema = base.extend({ openingDue: z.number().min(0).max(1_000_000_0
 customerRoutes.post('/', canWrite, validate(createSchema), asyncHandler(async (req, res) => {
   const storeId = getStoreId(req);
   const { openingDue, ...data } = req.body;
+  if (openingDue > 0 && !isManager(req)) throw new AppError(403, 'Insufficient permissions', 'FORBIDDEN');
   await assertPhoneFree(storeId, data.phone);
   const imageToken = await resolveImage(storeId, 'customer', data.imageToken, undefined);
   let customer = await Customer.create({ ...data, storeId, phoneNormalized: normalizePhone(data.phone), imageToken: imageToken ?? undefined });
@@ -86,24 +91,74 @@ customerRoutes.get('/:id/ledger', asyncHandler(async (req, res) => {
   res.json({ entries, totals: { purchased: sum('sale'), paid: sum('payment') } });
 }));
 
-// Record a payment against dues
-customerRoutes.post('/:id/payments', canWrite, validate(z.object({ amount: z.number().positive(), note: z.string().optional() })), asyncHandler(async (req, res) => {
+// Record a payment against dues. `discount` (managers only) reduces the due without any money being received.
+const paymentSchema = z.object({ amount: z.number().min(0), discount: z.number().min(0).optional(), note: z.string().optional() })
+  .refine((v) => v.amount + (v.discount ?? 0) > 0);
+customerRoutes.post('/:id/payments', canWrite, validate(paymentSchema), asyncHandler(async (req, res) => {
   const storeId = getStoreId(req);
   const c = await Customer.findOne({ _id: req.params.id, storeId });
-  if (!c) throw new AppError(404, 'Customer not found');
-  if (req.body.amount > c.dueBalance) throw new AppError(400, `Amount exceeds outstanding due (${c.dueBalance})`, 'AMOUNT_EXCEEDS_DUE', { due: c.dueBalance });
-  const updated = await postLedger({ storeId, customerId: c._id, type: 'payment', amount: req.body.amount, dueDelta: -req.body.amount, note: req.body.note, userId: req.user!.id });
-  await notify(storeId, 'payment_received', `Payment from ${c.name}`, `৳${req.body.amount} received. Remaining due: ৳${updated.dueBalance}`, undefined, { code: 'payment_received', params: { name: c.name, amount: req.body.amount, due: updated.dueBalance } });
+  if (!c) throw new AppError(404, 'Customer not found', 'NOT_FOUND');
+  const amount = round2(req.body.amount);
+  const discount = round2(req.body.discount ?? 0);
+  if (discount > 0 && !isManager(req)) throw new AppError(403, 'Insufficient permissions', 'FORBIDDEN');
+  if (amount + discount > c.dueBalance + 0.001) throw new AppError(400, `Amount exceeds outstanding due (${c.dueBalance})`, 'AMOUNT_EXCEEDS_DUE', { due: c.dueBalance });
+  let updated = c;
+  if (amount > 0) updated = await postLedger({ storeId, customerId: c._id, type: 'payment', amount, dueDelta: -amount, note: req.body.note, userId: req.user!.id });
+  if (discount > 0) updated = await postLedger({ storeId, customerId: c._id, type: 'adjustment', amount: -discount, dueDelta: -discount, note: 'Discount', userId: req.user!.id });
+  if (amount > 0) await notify(storeId, 'payment_received', `Payment from ${c.name}`, `৳${amount} received. Remaining due: ৳${updated.dueBalance}`, undefined, { code: 'payment_received', params: { name: c.name, amount, due: updated.dueBalance } });
   res.json(updated);
 }));
 
-// Share dues on WhatsApp via click-to-chat link (no WhatsApp API approval needed)
+// Add a "previous due" to an existing customer (money they owed before you started using the app)
+customerRoutes.post('/:id/previous-due', canManage, validate(z.object({ amount: z.number().positive().max(1_000_000_000) })), asyncHandler(async (req, res) => {
+  const storeId = getStoreId(req);
+  const amount = round2(req.body.amount);
+  res.status(201).json(await postLedger({ storeId, customerId: req.params.id, type: 'opening', amount, dueDelta: amount, note: 'Opening due', userId: req.user!.id }));
+}));
+
+// Fix a mistake or write something off: positive = owes more, negative = owes less. Can't go below zero.
+customerRoutes.post('/:id/adjustments', canManage, validate(z.object({ amount: z.number().refine((n) => n !== 0), note: z.string().trim().min(1).max(500) })), asyncHandler(async (req, res) => {
+  const storeId = getStoreId(req);
+  const c = await Customer.findOne({ _id: req.params.id, storeId });
+  if (!c) throw new AppError(404, 'Customer not found', 'NOT_FOUND');
+  const amount = round2(req.body.amount);
+  if (c.dueBalance + amount < -0.001) throw new AppError(400, 'This adjustment would make the due negative', 'NEGATIVE_BALANCE');
+  res.json(await postLedger({ storeId, customerId: c._id, type: 'adjustment', amount, dueDelta: amount, note: req.body.note, userId: req.user!.id }));
+}));
+
+// WhatsApp: the message is always in Bengali. A wa.me link can only carry text, so the statement PDF
+// (below) is downloaded/shared separately by the web app.
 customerRoutes.get('/:id/whatsapp-dues', asyncHandler(async (req, res) => {
   const storeId = getStoreId(req);
   const [c, store] = await Promise.all([Customer.findOne({ _id: req.params.id, storeId }), Store.findById(storeId)]);
-  if (!c) throw new AppError(404, 'Customer not found');
+  if (!c) throw new AppError(404, 'Customer not found', 'NOT_FOUND');
   if (!c.phone) throw new AppError(400, 'Customer has no phone number', 'NO_PHONE');
   if (c.dueBalance <= 0) throw new AppError(400, 'Customer has no outstanding dues', 'NO_DUES');
-  const message = `Hello ${c.name},\nYour outstanding due at ${store?.name} is ৳${c.dueBalance}.\nPlease pay at your earliest convenience. Thank you!`;
+  const due = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(c.dueBalance);
+  const message = `প্রিয় ${c.name},\n${store?.name ?? ''} থেকে জানাচ্ছি, আপনার কাছে বর্তমানে ৳${due} বাকি আছে।\nআপনার সব লেনদেনের বিস্তারিত হিসাব সংযুক্ত পিডিএফ ফাইলে দেওয়া হলো।\nসুবিধামতো সময়ে পরিশোধ করার অনুরোধ রইল। ধন্যবাদ।`;
   res.json({ message, url: `https://wa.me/${toWhatsAppNumber(c.phone)}?text=${encodeURIComponent(message)}` });
+}));
+
+// Bengali PDF statement with every transaction (and the items on each bill)
+const STATEMENT_MAX = 1000;
+customerRoutes.get('/:id/statement.pdf', asyncHandler(async (req, res) => {
+  const storeId = getStoreId(req);
+  const [c, store] = await Promise.all([Customer.findOne({ _id: req.params.id, storeId }), Store.findById(storeId)]);
+  if (!c) throw new AppError(404, 'Customer not found', 'NOT_FOUND');
+  const newestFirst = await LedgerEntry.find({ storeId, customerId: c._id }).sort('-createdAt').limit(STATEMENT_MAX + 1);
+  const truncated = newestFirst.length > STATEMENT_MAX;
+  const entries = newestFirst.slice(0, STATEMENT_MAX).reverse(); // oldest first, like a ledger book
+  const saleIds = [...new Set(entries.filter((e) => e.type === 'sale' && e.saleId).map((e) => String(e.saleId)))];
+  const sales = new Map<string, StatementSale>();
+  if (saleIds.length) for (const sl of await Sale.find({ _id: { $in: saleIds }, storeId })) sales.set(String(sl._id), { invoiceNo: sl.invoiceNo, discount: sl.discount ?? 0, items: sl.items.map((i) => ({ name: i.name ?? '', unit: i.unit ?? undefined, quantity: i.quantity, unitPrice: i.unitPrice })) });
+  const sm = await customerSummary(storeId, String(c._id));
+  const pdf = await buildStatementPdf({
+    store: { name: store?.name ?? '', phone: store?.phone ?? undefined, address: store?.address ?? undefined },
+    customer: { name: c.name, phone: c.phone ?? undefined, address: c.address ?? undefined, dueBalance: c.dueBalance },
+    summary: { opening: sm.opening, purchased: sm.totalPurchased, paid: sm.totalPaid, adjustments: sm.adjustments },
+    entries: entries.map((e) => ({ type: e.type, amount: e.amount, balanceAfter: e.balanceAfter ?? 0, note: e.note ?? undefined, createdAt: (e as any).createdAt as Date, saleId: e.saleId ? String(e.saleId) : undefined })),
+    sales, truncatedTo: truncated ? STATEMENT_MAX : undefined,
+  });
+  res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': 'inline; filename="statement.pdf"', 'Cache-Control': 'private, no-store' });
+  res.send(Buffer.from(pdf));
 }));

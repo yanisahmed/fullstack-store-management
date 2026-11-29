@@ -1,11 +1,14 @@
 import { Types } from 'mongoose';
+import { round2 } from '../../common/units';
 import { AppError } from '../../utils/errors';
 import { Customer, LedgerEntry } from './customer.model';
 
 /** Atomically moves the customer's due balance and writes a ledger row. */
 export async function postLedger(p: { storeId: string; customerId: unknown; type: 'sale' | 'payment' | 'adjustment' | 'opening'; amount: number; dueDelta: number; saleId?: unknown; note?: string; userId?: string }) {
   const c = await Customer.findOneAndUpdate({ _id: p.customerId, storeId: p.storeId }, { $inc: { dueBalance: p.dueDelta } }, { new: true });
-  if (!c) throw new AppError(404, 'Customer not found');
+  if (!c) throw new AppError(404, 'Customer not found', 'NOT_FOUND');
+  const clean = round2(c.dueBalance); // remove floating point dust such as 0.30000000000000004
+  if (clean !== c.dueBalance) { c.dueBalance = clean; await Customer.updateOne({ _id: c._id }, { dueBalance: clean }); }
   await LedgerEntry.create({ storeId: p.storeId, customerId: p.customerId, type: p.type, amount: p.amount, balanceAfter: c.dueBalance, saleId: p.saleId, note: p.note, createdBy: p.userId });
   return c;
 }
@@ -16,7 +19,7 @@ export async function customerSummary(storeId: string, customerId: string) {
     { $group: { _id: '$type', total: { $sum: '$amount' }, count: { $sum: 1 } } },
   ]);
   const get = (t: string) => rows.find((r) => r._id === t)?.total ?? 0;
-  return { totalPurchased: get('sale'), totalPaid: get('payment'), opening: get('opening'), purchases: rows.find((r) => r._id === 'sale')?.count ?? 0 };
+  return { totalPurchased: get('sale'), totalPaid: get('payment'), opening: get('opening'), adjustments: get('adjustment'), purchases: rows.find((r) => r._id === 'sale')?.count ?? 0 };
 }
 
 /** Bangladesh-friendly: 01XXXXXXXXX -> 8801XXXXXXXXX */
