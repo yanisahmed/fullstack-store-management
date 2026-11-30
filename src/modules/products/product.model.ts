@@ -8,7 +8,7 @@ const productSchema = new Schema(
     barcode: String,
     imageToken: String, // points at an Image (see modules/images)
     category: { type: String, trim: true, index: true },
-    unit: { type: String, enum: ['pcs', 'kg'], default: 'pcs' },
+    unit: { type: String, enum: ['pcs', 'kg', 'ft'], default: 'pcs' },
     costPrice: { type: Number, required: true, min: 0 },
     salePrice: { type: Number, required: true, min: 0 },
     stock: { type: Number, default: 0, min: 0 },

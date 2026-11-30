@@ -68,6 +68,12 @@ export function dateRange(q: Record<string, unknown>): DateCond | undefined {
   return undefined;
 }
 
+/** 'YYYY-MM-DD' -> the last moment of that day in the shop's timezone */
+export function endOfShopDay(v: string): Date {
+  const { y, m, d } = parseDay(v, 'date');
+  return endOfDay(y, m, d);
+}
+
 /** "+06:00" style offset, for Mongo's $dateToString timezone option */
 export const tzString = () => {
   const m = env.TZ_OFFSET_MINUTES, sign = m < 0 ? '-' : '+', a = Math.abs(m);

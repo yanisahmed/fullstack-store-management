@@ -65,6 +65,10 @@ const taka = (n: number) => `৳${num(n)}`;
 const fmtDate = (d: Date) => new Date(d.getTime() + OFFSET_MS).toLocaleDateString('bn-BD-u-nu-latn', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
 function qtyText(q: number, unit?: string) {
   const n = Math.round(q * 1000) / 1000;
+  if (unit === 'ft') {
+    const total = Math.round(q * 12), ft = Math.floor(total / 12), inch = total % 12;
+    return ft && inch ? `${ft} ফুট ${inch} ইঞ্চি` : ft ? `${ft} ফুট` : `${inch} ইঞ্চি`;
+  }
   if (unit !== 'kg') return `${num(n)} পিস`;
   const kg = Math.floor(n), g = Math.round((n - kg) * 1000);
   return kg && g ? `${kg} কেজি ${g} গ্রাম` : kg ? `${kg} কেজি` : `${g} গ্রাম`;

@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { Types } from 'mongoose';
 import { z } from 'zod';
 import { dateRange } from '../../common/dateRange';
-import { checkQty, round3 } from '../../common/units';
+import { checkQty, normQty } from '../../common/units';
 import { authenticate, authorize, getStoreId, requireModule } from '../../middleware/auth';
 import { validate } from '../../middleware/validate';
 import { AppError, asyncHandler } from '../../utils/errors';
@@ -17,7 +17,7 @@ const base = z.object({
   sku: z.string().trim().min(1),
   barcode: z.string().optional(),
   category: z.string().optional(),
-  unit: z.enum(['pcs', 'kg']).optional(),
+  unit: z.enum(['pcs', 'kg', 'ft']).optional(),
   costPrice: z.number().min(0), // per pcs or per kg
   salePrice: z.number().min(0), // per pcs or per kg
   lowStockThreshold: z.number().min(0).optional(),
@@ -41,7 +41,7 @@ productRoutes.get('/', asyncHandler(async (req, res) => {
   const { q, category, lowStock, unit, stock, page = '1', limit = '20' } = req.query as Record<string, string>;
   const filter: Record<string, any> = { storeId: getStoreId(req), isActive: true };
   if (category) filter.category = exactCI(category);
-  if (unit === 'pcs' || unit === 'kg') filter.unit = unit;
+  if (unit === 'pcs' || unit === 'kg' || unit === 'ft') filter.unit = unit;
   if (stock === 'out') filter.stock = 0;
   if (stock === 'in') filter.stock = { $gt: 0 };
   if (q) filter.$or = [{ name: new RegExp(escapeRe(q), 'i') }, { sku: new RegExp(escapeRe(q), 'i') }];
@@ -76,12 +76,13 @@ productRoutes.get('/stock-summary', asyncHandler(async (req, res) => {
       products: { $sum: 1 },
       pcs: { $sum: { $cond: [{ $eq: ['$unit', 'pcs'] }, '$stock', 0] } },
       kg: { $sum: { $cond: [{ $eq: ['$unit', 'kg'] }, '$stock', 0] } },
+      ft: { $sum: { $cond: [{ $eq: ['$unit', 'ft'] }, '$stock', 0] } },
       costValue: { $sum: { $multiply: ['$stock', '$costPrice'] } },
       retailValue: { $sum: { $multiply: ['$stock', '$salePrice'] } },
     } },
   ]);
   const lowStock = await Product.find({ storeId, isActive: true, $expr: { $lte: ['$stock', '$lowStockThreshold'] } }).select('name sku unit stock lowStockThreshold');
-  res.json({ totals: totals ?? { products: 0, pcs: 0, kg: 0, costValue: 0, retailValue: 0 }, outOfStock: lowStock.filter((p) => p.stock === 0).length, lowStock });
+  res.json({ totals: totals ?? { products: 0, pcs: 0, kg: 0, ft: 0, costValue: 0, retailValue: 0 }, outOfStock: lowStock.filter((p) => p.stock === 0).length, lowStock });
 }));
 
 productRoutes.get('/:id', asyncHandler(async (req, res) => {
@@ -129,14 +130,14 @@ productRoutes.post('/:id/stock', canWrite, validate(stockSchema), asyncHandler(a
   const current = await Product.findOne({ _id: req.params.id, storeId });
   if (!current) throw new AppError(404, 'Product not found', 'NOT_FOUND');
 
-  const quantity = round3(req.body.quantity);
+  const quantity = normQty(current.unit, req.body.quantity);
   if (type !== 'adjustment' && quantity <= 0) throw new AppError(400, 'Quantity must be greater than zero');
   checkQty(current.unit, quantity);
 
   let product;
   let delta: number;
   if (type === 'adjustment') {
-    delta = round3(quantity - current.stock);
+    delta = normQty(current.unit, quantity - current.stock);
     product = await Product.findOneAndUpdate({ _id: current._id }, { stock: quantity }, { new: true });
   } else {
     delta = type === 'in' ? quantity : -quantity;

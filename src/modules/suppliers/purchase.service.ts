@@ -1,5 +1,5 @@
 import { nextSeq } from '../../common/counter.model';
-import { checkQty, round2, round3 } from '../../common/units';
+import { checkQty, normQty, round2 } from '../../common/units';
 import { AppError } from '../../utils/errors';
 import { Product, StockMovement } from '../products/product.model';
 import { cleanStock } from '../products/product.service';
@@ -31,7 +31,7 @@ export async function createPurchase(storeId: string, userId: string, supplierId
     lines = input.items.map((i) => {
       const p = byId.get(i.productId);
       if (!p) throw new AppError(404, `Product ${i.productId} not found`, 'NOT_FOUND');
-      const quantity = round3(i.quantity);
+      const quantity = normQty(p.unit, i.quantity);
       if (quantity <= 0) throw new AppError(400, 'Quantity is too small', 'QTY_TOO_SMALL');
       checkQty(p.unit, quantity, `Quantity for ${p.name}`);
       return { productId: p._id, name: p.name, sku: p.sku, unit: p.unit, quantity, unitCost: round2(i.unitCost), oldCost: p.costPrice };
