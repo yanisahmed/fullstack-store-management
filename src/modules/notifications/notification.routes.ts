@@ -31,3 +31,9 @@ notificationRoutes.patch('/:id/read', asyncHandler(async (req, res) => {
   if (!n) throw new AppError(404, 'Notification not found');
   res.json(n);
 }));
+
+notificationRoutes.delete('/:id', asyncHandler(async (req, res) => {
+  const n = await Notification.findOneAndDelete({ _id: req.params.id, storeId: getStoreId(req) });
+  if (!n) throw new AppError(404, 'Notification not found');
+  res.json({ message: 'Notification deleted' });
+}));
