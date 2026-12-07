@@ -2,6 +2,7 @@ import { Request, Router } from 'express';
 import { z } from 'zod';
 import { dateRange } from '../../common/dateRange';
 import { round2 } from '../../common/units';
+import { env } from '../../config/env';
 import { authenticate, authorize, getStoreId, requireModule } from '../../middleware/auth';
 import { validate } from '../../middleware/validate';
 import { AppError, asyncHandler } from '../../utils/errors';
@@ -128,14 +129,30 @@ customerRoutes.post('/:id/adjustments', canManage, validate(z.object({ amount: z
 
 // WhatsApp: the message is always in Bengali. A wa.me link can only carry text, so the statement PDF
 // (below) is downloaded/shared separately by the web app.
+const BN_DIGITS = '০১২৩৪৫৬৭৮৯';
+const bnMoney = (n: number) => new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(n).replace(/\d/g, (d) => BN_DIGITS[+d]);
+const BN_OFFSET_MS = env.TZ_OFFSET_MINUTES * 60_000;
+const bnDate = (d: Date) => new Date(d.getTime() + BN_OFFSET_MS).toLocaleDateString('bn-BD', { day: '2-digit', month: 'long', year: 'numeric', timeZone: 'UTC' });
+
 customerRoutes.get('/:id/whatsapp-dues', asyncHandler(async (req, res) => {
   const storeId = getStoreId(req);
   const [c, store] = await Promise.all([Customer.findOne({ _id: req.params.id, storeId }), Store.findById(storeId)]);
   if (!c) throw new AppError(404, 'Customer not found', 'NOT_FOUND');
   if (!c.phone) throw new AppError(400, 'Customer has no phone number', 'NO_PHONE');
   if (c.dueBalance <= 0) throw new AppError(400, 'Customer has no outstanding dues', 'NO_DUES');
-  const due = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(c.dueBalance);
-  const message = `প্রিয় ${c.name},\n${store?.name ?? ''} থেকে জানাচ্ছি, আপনার কাছে বর্তমানে ৳${due} বাকি আছে।\nআপনার সব লেনদেনের বিস্তারিত হিসাব সংযুক্ত পিডিএফ ফাইলে দেওয়া হলো।\nসুবিধামতো সময়ে পরিশোধ করার অনুরোধ রইল। ধন্যবাদ।`;
+  const lastPayment = await LedgerEntry.findOne({ storeId, customerId: c._id, type: 'payment' }).sort('-createdAt');
+  const shop = store?.name ?? '';
+  const due = bnMoney(c.dueBalance);
+  const payDate = lastPayment ? bnDate((lastPayment as any).createdAt as Date) : '—';
+  const payAmount = lastPayment ? bnMoney(lastPayment.amount) : '—';
+  const message =
+    `প্রিয় ${c.name},\n\n` +
+    `${shop}-এর পক্ষ থেকে জানানো যাচ্ছে যে, আপনার বর্তমান বকেয়া পরিমাণ ৳${due}।\n\n` +
+    `📅 সর্বশেষ পেমেন্টের তারিখ: ${payDate}\n` +
+    `💰 সর্বশেষ পেমেন্টের পরিমাণ: ৳${payAmount}\n` +
+    `📌 বর্তমান মোট বকেয়া: ৳${due}\n\n` +
+    `আপনার সকল লেনদেনের বিস্তারিত হিসাব সংযুক্ত PDF ফাইলে দেওয়া হয়েছে। অনুগ্রহ করে হিসাবটি যাচাই করে আপনার সুবিধাজনক সময়ে বকেয়া পরিশোধ করার অনুরোধ রইল।\n\n` +
+    `${shop}-এর সঙ্গে থাকার জন্য ধন্যবাদ। ❤️`;
   res.json({ message, url: `https://wa.me/${toWhatsAppNumber(c.phone)}?text=${encodeURIComponent(message)}` });
 }));
 
